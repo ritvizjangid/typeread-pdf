@@ -1,13 +1,16 @@
 // Client-side PDF -> per-page raw text. Never import on the server (pdfjs needs DOM APIs).
-export async function extractPages(file: File): Promise<string[]> {
+async function openPdf(file: File) {
   const pdfjs = await import("pdfjs-dist");
   pdfjs.GlobalWorkerOptions.workerSrc = new URL(
     "pdfjs-dist/build/pdf.worker.min.mjs",
     import.meta.url,
   ).toString();
-
   const data = new Uint8Array(await file.arrayBuffer());
-  const doc = await pdfjs.getDocument({ data }).promise;
+  return pdfjs.getDocument({ data }).promise;
+}
+
+export async function extractPages(file: File): Promise<string[]> {
+  const doc = await openPdf(file);
   const pages: string[] = [];
   try {
     for (let i = 1; i <= doc.numPages; i++) {
@@ -48,5 +51,34 @@ export async function extractPages(file: File): Promise<string[]> {
   } finally {
     await doc.destroy();
   }
-  return pages; // empty strings everywhere => scanned PDF, needs OCR (TODO)
+  return pages; // empty strings everywhere => scanned PDF, offer OCR via ocrPages
+}
+
+// Lazy-load tesseract.js only when user triggers OCR on a scanned PDF.
+export async function ocrPages(
+  file: File,
+  onProgress?: (done: number, total: number) => void,
+): Promise<string[]> {
+  const [doc, { createWorker }] = await Promise.all([openPdf(file), import("tesseract.js")]);
+  const worker = await createWorker("eng");
+  const pages: string[] = [];
+  try {
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i);
+      const viewport = page.getViewport({ scale: 2 });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas 2D context unavailable for OCR.");
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      const { data: { text } } = await worker.recognize(canvas);
+      pages.push(text);
+      onProgress?.(i, doc.numPages);
+    }
+  } finally {
+    await worker.terminate();
+    await doc.destroy();
+  }
+  return pages;
 }

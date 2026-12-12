@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { extractPages } from "@/lib/pdf";
+import { extractPages, ocrPages } from "@/lib/pdf";
 import { cleanPagesAndChunk } from "@/lib/cleanText";
 import {
   applyKey,
@@ -52,6 +52,8 @@ export default function Home() {
   const [session, setSession] = useState<SessionRecord>(createSession);
   const [now, setNow] = useState(Date.now());
   const [loading, setLoading] = useState(false);
+  const [loadingMsg, setLoadingMsg] = useState("Extracting PDF text...");
+  const [pendingScanFile, setPendingScanFile] = useState<File | null>(null);
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
@@ -92,6 +94,7 @@ export default function Home() {
     setPageScores(book.pageScores ?? {});
     setWeakChunks(book.weakChunks ?? {});
     setDrillMode(false);
+    setPendingScanFile(null);
     setError("");
     load(book.chunks, safeIdx, book.chunkPages ?? [], book.totalPages ?? 0);
   }, [load]);
@@ -103,31 +106,63 @@ export default function Home() {
     }).catch(() => {});
   }, [openBook]);
 
+  async function saveExtractedPages(f: File, pages: string[]) {
+    const { chunks: c, chunkPages: cp, totalPages: tp } = cleanPagesAndChunk(pages);
+    if (!c.length) {
+      setBookId("");
+      setName(f.name);
+      load([], 0);
+      return false;
+    }
+    const existing = library.find((b) => b.id === f.name);
+    const legacyPos = Number(localStorage.getItem(`pos:${f.name}`) ?? 0);
+    const savedIdx = existing ? existing.idx : legacyPos;
+    const clampedIdx = Math.min(savedIdx, Math.max(c.length - 1, 0));
+    const book: StoredBook = {
+      id: f.name, name: f.name, chunks: c, chunkPages: cp, totalPages: tp, idx: clampedIdx, updatedAt: Date.now(),
+    };
+    await saveBook(book);
+    openBook(book);
+    await refreshLibrary();
+    return true;
+  }
+
   async function onFile(f: File) {
     setLoading(true);
+    setLoadingMsg("Extracting PDF text...");
+    setPendingScanFile(null);
     setError("");
     try {
       const pages = await extractPages(f);
-      const { chunks: c, chunkPages: cp, totalPages: tp } = cleanPagesAndChunk(pages);
-      if (!c.length) {
+      if (pages.every((p) => !p.trim())) {
         setBookId("");
         setName(f.name);
         load([], 0);
-        setError("No extractable text found in this PDF.");
+        setPendingScanFile(f);
         return;
       }
-      const existing = library.find((b) => b.id === f.name);
-      const legacyPos = Number(localStorage.getItem(`pos:${f.name}`) ?? 0);
-      const savedIdx = existing ? existing.idx : legacyPos;
-      const clampedIdx = Math.min(savedIdx, Math.max(c.length - 1, 0));
-      const book: StoredBook = {
-        id: f.name, name: f.name, chunks: c, chunkPages: cp, totalPages: tp, idx: clampedIdx, updatedAt: Date.now(),
-      };
-      await saveBook(book);
-      openBook(book);
-      await refreshLibrary();
+      const ok = await saveExtractedPages(f, pages);
+      if (!ok) setError("No extractable text found in this PDF.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to read PDF.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function runOcr() {
+    if (!pendingScanFile) return;
+    const f = pendingScanFile;
+    setLoading(true);
+    setLoadingMsg("Loading OCR engine...");
+    setError("");
+    try {
+      const pages = await ocrPages(f, (done, total) => setLoadingMsg(`Running OCR (${done}/${total} pages)...`));
+      setPendingScanFile(null);
+      const ok = await saveExtractedPages(f, pages);
+      if (!ok) setError("OCR found no readable text in this PDF.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "OCR failed.");
     } finally {
       setLoading(false);
     }
@@ -301,7 +336,23 @@ export default function Home() {
           }}
         />
       </div>
-      {loading && <p>Extracting PDF text...</p>}
+      {loading && <p>{loadingMsg}</p>}
+      {!loading && pendingScanFile && (
+        <div style={{ marginTop: 12, padding: "10px 14px", background: "#171c26", borderRadius: 6,
+          display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 14 }}>
+            All pages in <strong>{pendingScanFile.name}</strong> returned empty text (scanned PDF).
+          </span>
+          <button
+            type="button"
+            onClick={(e) => { e.currentTarget.blur(); runOcr(); }}
+            style={{ background: "#6ee7a0", color: "#0f1115", border: "none", borderRadius: 6,
+              padding: "6px 12px", fontWeight: 600, cursor: "pointer", fontSize: 13 }}
+          >
+            Run OCR (tesseract.js)
+          </button>
+        </div>
+      )}
       {error && <p style={{ color: "#ff6b6b" }}>{error}</p>}
       {sess.chunksDone > 0 && (
         <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginTop: 16, padding: "10px 14px",
