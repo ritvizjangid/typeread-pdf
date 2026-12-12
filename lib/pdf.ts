@@ -1,4 +1,5 @@
 // Client-side PDF -> per-page raw text. Never import on the server (pdfjs needs DOM APIs).
+/** Dynamically loads pdfjs-dist, wires its bundled worker, and parses a File into a PDFDocumentProxy. */
 async function openPdf(file: File) {
   const pdfjs = await import("pdfjs-dist");
   pdfjs.GlobalWorkerOptions.workerSrc = new URL(
@@ -9,6 +10,7 @@ async function openPdf(file: File) {
   return pdfjs.getDocument({ data }).promise;
 }
 
+/** Extracts raw text per page, reconstructing lines/spaces from item coordinates when hasEOL is omitted. */
 export async function extractPages(file: File): Promise<string[]> {
   const doc = await openPdf(file);
   const pages: string[] = [];
@@ -24,10 +26,12 @@ export async function extractPages(file: File): Promise<string[]> {
         const x = item.transform?.[4] ?? 0;
         const y = item.transform?.[5] ?? 0;
         const h = item.height || Math.abs(item.transform?.[3] ?? 12) || 12;
+        // Start a new line when Y shifts significantly (many PDFs omit hasEOL on line breaks).
         if (prevY !== null && Math.abs(y - prevY) > Math.max(2, h * 0.4)) {
           if (!text.endsWith("\n")) text += "\n";
           prevEndX = null;
         } else if (
+          // Insert a space only on real horizontal gaps so kerning-split runs stay joined.
           prevEndX !== null &&
           item.str &&
           !text.endsWith(" ") &&
@@ -54,7 +58,7 @@ export async function extractPages(file: File): Promise<string[]> {
   return pages; // empty strings everywhere => scanned PDF, offer OCR via ocrPages
 }
 
-// Lazy-load tesseract.js only when user triggers OCR on a scanned PDF.
+/** Renders each PDF page to a 2x canvas and runs lazy-loaded tesseract.js OCR. */
 export async function ocrPages(
   file: File,
   onProgress?: (done: number, total: number) => void,
@@ -65,7 +69,7 @@ export async function ocrPages(
   try {
     for (let i = 1; i <= doc.numPages; i++) {
       const page = await doc.getPage(i);
-      const viewport = page.getViewport({ scale: 2 });
+      const viewport = page.getViewport({ scale: 2 }); // 2x scale improves small-font OCR accuracy
       const canvas = document.createElement("canvas");
       canvas.width = Math.ceil(viewport.width);
       canvas.height = Math.ceil(viewport.height);

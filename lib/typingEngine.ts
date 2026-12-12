@@ -1,4 +1,5 @@
 // Pure logic: no React, no DOM. State in, state out.
+/** Lenient advances the cursor on mistakes; strict blocks until the expected key is typed. */
 export type TypingMode = "lenient" | "strict";
 
 export type TypingState = {
@@ -32,6 +33,7 @@ export const createState = (target: string): TypingState => ({
   target, typed: "", errors: 0, keyErrors: {}, streak: 0, bestStreak: 0, startedAt: null, finishedAt: null,
 });
 
+/** Applies a single key event to TypingState and returns the next immutable state. */
 export function applyKey(
   s: TypingState,
   key: string,
@@ -58,6 +60,7 @@ export function applyKey(
   return { ...s, typed, errors, keyErrors, streak, bestStreak, startedAt, finishedAt: done ? now : null };
 }
 
+/** Returns the most frequently missed expected characters, sorted descending. */
 export function topWorstKeys(keyErrors: Record<string, number>, limit = 5) {
   return Object.entries(keyErrors)
     .filter(([, count]) => count > 0)
@@ -66,8 +69,10 @@ export function topWorstKeys(keyErrors: Record<string, number>, limit = 5) {
     .map(([key, errors]) => ({ key, errors }));
 }
 
+/** Computes live WPM (5 chars/word), accuracy, and completion for a single chunk. */
 export function stats(s: TypingState, now = Date.now()) {
   const end = s.finishedAt ?? now;
+  // Explicit null check so timestamp 0 (e.g. in unit tests) is not treated as unstarted.
   const mins = s.startedAt !== null ? Math.max((end - s.startedAt) / 60000, 1 / 600) : 0;
   const correct = [...s.typed].filter((c, i) => c === s.target[i]).length;
   return {
@@ -82,12 +87,14 @@ export const createSession = (): SessionRecord => ({
   correctChars: 0, errors: 0, elapsedMs: 0, keyErrors: {}, chunksDone: 0, score: 0, bestStreak: 0,
 });
 
+/** Computes game points for a completed chunk based on accuracy, streak, and error penalty. */
 export function scoreChunk(s: TypingState): number {
   const correct = [...s.typed].filter((c, i) => c === s.target[i]).length;
   const acc = stats(s).accuracy;
   return Math.max(0, Math.round(correct * 10 * (acc / 100) + s.bestStreak * 2 - s.errors * 5));
 }
 
+/** Picks the hardest mistaken sentences first for "retype weakest sentences" drills. */
 export function weakestSentences(items: WeakSentence[], limit = 10): string[] {
   return [...items]
     .filter((w) => w.errors > 0 && w.text.length > 0)
@@ -96,6 +103,7 @@ export function weakestSentences(items: WeakSentence[], limit = 10): string[] {
     .map((w) => w.text);
 }
 
+/** Folds a finished chunk's metrics into the running SessionRecord. */
 export function recordChunk(session: SessionRecord, s: TypingState): SessionRecord {
   const correct = [...s.typed].filter((c, i) => c === s.target[i]).length;
   const elapsed = s.startedAt !== null && s.finishedAt !== null

@@ -1,3 +1,4 @@
+// Client-only IndexedDB persistence (via idb-keyval) for uploaded books, positions, and game stats.
 import { del, entries, get, set } from "idb-keyval";
 import type { WeakSentence } from "./typingEngine";
 
@@ -15,6 +16,7 @@ export type StoredBook = {
 
 const PREFIX = "book:";
 
+/** Lists all saved books sorted by most recently opened. */
 export async function listBooks(): Promise<StoredBook[]> {
   const all = await entries<string, StoredBook>();
   return all
@@ -37,6 +39,7 @@ export async function updateBookPosition(id: string, idx: number): Promise<void>
   await saveBook({ ...existing, idx, updatedAt: Date.now() });
 }
 
+/** Accumulates page score and saves the worst mistake record for a completed chunk. */
 export async function recordBookProgress(
   id: string,
   page: number,

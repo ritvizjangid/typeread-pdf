@@ -57,8 +57,10 @@ export default function Home() {
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  // Prevents double-recording a finished chunk across timer re-renders.
   const recordedRef = useRef(false);
 
+  // Load persisted UI settings after mount to avoid SSR/client hydration mismatch.
   useEffect(() => {
     try {
       const raw = localStorage.getItem("typeread:settings");
@@ -99,6 +101,7 @@ export default function Home() {
     load(book.chunks, safeIdx, book.chunkPages ?? [], book.totalPages ?? 0);
   }, [load]);
 
+  // Auto-resume the most recently opened book on initial load.
   useEffect(() => {
     listBooks().then((books) => {
       setLibrary(books);
@@ -106,6 +109,7 @@ export default function Home() {
     }).catch(() => {});
   }, [openBook]);
 
+  /** Cleans, chunks, and persists extracted pages in IndexedDB while preserving prior position. */
   async function saveExtractedPages(f: File, pages: string[]) {
     const { chunks: c, chunkPages: cp, totalPages: tp } = cleanPagesAndChunk(pages);
     if (!c.length) {
@@ -127,6 +131,7 @@ export default function Home() {
     return true;
   }
 
+  /** Handles PDF upload: tries embedded text first, or offers lazy OCR if all pages are empty. */
   async function onFile(f: File) {
     setLoading(true);
     setLoadingMsg("Extracting PDF text...");
@@ -168,16 +173,19 @@ export default function Home() {
     }
   }
 
+  // Persist chunk cursor changes for the active book (skipped during weakest-sentences drills).
   useEffect(() => {
     if (!bookId || drillMode) return;
     updateBookPosition(bookId, idx)
       .then(() => setLibrary((prev) => prev.map((b) => (b.id === bookId ? { ...b, idx, updatedAt: Date.now() } : b))))
       .catch(() => {});
   }, [bookId, idx, drillMode]);
+  // Periodic tick keeps live WPM updating while typing.
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, []);
 
   const st = state ? stats(state, now) : null;
   const isDone = st?.done ?? false;
+  // Record session metrics, page score, and mistakes once per chunk completion.
   useEffect(() => {
     if (isDone && state && st && !recordedRef.current) {
       recordedRef.current = true;
@@ -214,6 +222,7 @@ export default function Home() {
     if (idx < chunks.length - 1) load(chunks, idx + 1, chunkPages, totalPages);
   }, [idx, chunks, chunkPages, totalPages, load]);
 
+  // Global key listener drives typing; skips modifier shortcuts and focused form controls.
   const hasTarget = state !== null;
   useEffect(() => {
     if (!hasTarget) return;
@@ -240,6 +249,7 @@ export default function Home() {
   const progressPct = chunks.length ? Math.round(((idx + (isDone ? 1 : 0)) / chunks.length) * 100) : 0;
   const chunkWorst = state ? topWorstKeys(state.keyErrors, 4) : [];
   const nextChunkText = idx < chunks.length - 1 ? chunks[idx + 1] : "";
+  // Keep the active word sharp while blurring everything after the next space.
   const blurBoundary = (() => {
     if (!state || !settings.blurAhead) return Infinity;
     const sp = state.target.indexOf(" ", state.typed.length);

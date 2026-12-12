@@ -1,6 +1,7 @@
 // Turns raw PDF text into something sane to type. ASCII-normalized on purpose.
 const LIGATURES: Record<string, string> = { "ﬁ": "fi", "ﬂ": "fl", "ﬀ": "ff", "ﬃ": "ffi", "ﬄ": "ffl" };
 
+/** Replaces typographic ligatures, smart punctuation, and non-breaking spaces with typeable ASCII. */
 function normalizeChars(raw: string): string {
   return raw
     .replace(/\r\n?/g, "\n")
@@ -12,14 +13,17 @@ function normalizeChars(raw: string): string {
     .replace(/\u00A0/g, " ");
 }
 
+/** Drops lines recurring across >=50% of pages (headers/footers); skipped for 1-page docs. */
 function stripRepeatedLines(pages: string[]): string[] {
   if (pages.length < 2) return pages;
+  // Require at least 2 pages so 50% of a 2-page PDF means both pages, not every line.
   const threshold = Math.max(2, Math.ceil(pages.length * 0.5));
   const counts = new Map<string, number>();
   const pageLines = pages.map((p) =>
     p.split("\n").map((l) => l.trim().replace(/[ \t]+/g, " "))
   );
   for (const lines of pageLines) {
+    // Count each unique line at most once per page.
     for (const line of new Set(lines)) {
       if (!line) continue;
       counts.set(line, (counts.get(line) ?? 0) + 1);
@@ -41,6 +45,7 @@ function cleanSingleText(raw: string): string {
   return t.replace(/[^\x20-\x7E\n]/g, "").trim(); // drop anything untypeable
 }
 
+/** Normalizes text (and strips repeated headers/footers when given per-page strings). */
 export function cleanText(input: string | string[]): string {
   const normalized = Array.isArray(input)
     ? stripRepeatedLines(input.map(normalizeChars)).join("\n\n")
@@ -68,6 +73,7 @@ export function chunkText(text: string, min = 40, max = 220): string[] {
   return out;
 }
 
+/** Cleans per-page text and chunks it while recording the starting 1-based page for each chunk. */
 export function cleanPagesAndChunk(
   pages: string[],
   min = 40,
