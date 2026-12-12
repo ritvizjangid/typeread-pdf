@@ -509,6 +509,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"idb-keyval@npm:^6.3.0":
+  version: 6.3.0
+  resolution: "idb-keyval@npm:6.3.0"
+  checksum: 10c0/d03db95199acb445c5d0ec4dfc93bbc92edc41112e2bedc901a4dc3d5c21b10d1ce7a9b766da9ca61f7ea4d09ed55591f2a997307c91b6e4a5318c0e071b849e
+  languageName: node
+  linkType: hard
+
 "nanoid@npm:^3.3.6":
   version: 3.3.20
   resolution: "nanoid@npm:3.3.20"
@@ -768,6 +775,7 @@ __metadata:
     "@types/node": "npm:^22.0.0"
     "@types/react": "npm:^19.0.0"
     "@types/react-dom": "npm:^19.0.0"
+    idb-keyval: "npm:^6.3.0"
     next: "npm:^15.1.0"
     pdfjs-dist: "npm:4.10.38"
     react: "npm:^19.0.0"
