@@ -1,25 +1,44 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { extractPages } from "@/lib/pdf";
-import { chunkText, cleanText } from "@/lib/cleanText";
-import { applyKey, charStatus, createState, stats, type TypingState } from "@/lib/typingEngine";
+import { cleanPagesAndChunk } from "@/lib/cleanText";
+import {
+  applyKey,
+  charStatus,
+  createSession,
+  createState,
+  recordChunk,
+  sessionStats,
+  stats,
+  topWorstKeys,
+  type SessionRecord,
+  type TypingState,
+} from "@/lib/typingEngine";
 import { deleteBook, listBooks, saveBook, updateBookPosition, type StoredBook } from "@/lib/storage";
 
 const COLORS = { correct: "#6ee7a0", wrong: "#ff6b6b", current: "#fff", pending: "#6b7280" } as const;
+const fmtKey = (k: string) => (k === " " ? "Space" : k);
 
 export default function Home() {
   const [bookId, setBookId] = useState("");
   const [name, setName] = useState("");
   const [chunks, setChunks] = useState<string[]>([]);
+  const [chunkPages, setChunkPages] = useState<number[]>([]);
+  const [totalPages, setTotalPages] = useState(0);
   const [idx, setIdx] = useState(0);
   const [library, setLibrary] = useState<StoredBook[]>([]);
   const [state, setState] = useState<TypingState | null>(null);
+  const [session, setSession] = useState<SessionRecord>(createSession);
   const [now, setNow] = useState(Date.now());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const recordedRef = useRef(false);
 
-  const load = useCallback((c: string[], i: number) => {
+  const load = useCallback((c: string[], i: number, cp: number[] = [], tp = 0) => {
+    recordedRef.current = false;
     setChunks(c);
+    setChunkPages(cp);
+    setTotalPages(tp);
     setIdx(i);
     setState(c.length ? createState(c[i] ?? "") : null);
   }, []);
@@ -33,7 +52,7 @@ export default function Home() {
     setBookId(book.id);
     setName(book.name);
     setError("");
-    load(book.chunks, safeIdx);
+    load(book.chunks, safeIdx, book.chunkPages ?? [], book.totalPages ?? 0);
   }, [load]);
 
   useEffect(() => {
@@ -48,7 +67,7 @@ export default function Home() {
     setError("");
     try {
       const pages = await extractPages(f);
-      const c = chunkText(cleanText(pages));
+      const { chunks: c, chunkPages: cp, totalPages: tp } = cleanPagesAndChunk(pages);
       if (!c.length) {
         setBookId("");
         setName(f.name);
@@ -60,7 +79,9 @@ export default function Home() {
       const legacyPos = Number(localStorage.getItem(`pos:${f.name}`) ?? 0);
       const savedIdx = existing ? existing.idx : legacyPos;
       const clampedIdx = Math.min(savedIdx, Math.max(c.length - 1, 0));
-      const book: StoredBook = { id: f.name, name: f.name, chunks: c, idx: clampedIdx, updatedAt: Date.now() };
+      const book: StoredBook = {
+        id: f.name, name: f.name, chunks: c, chunkPages: cp, totalPages: tp, idx: clampedIdx, updatedAt: Date.now(),
+      };
       await saveBook(book);
       openBook(book);
       await refreshLibrary();
@@ -79,6 +100,19 @@ export default function Home() {
   }, [bookId, idx]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, []);
 
+  const st = state ? stats(state, now) : null;
+  const isDone = st?.done ?? false;
+  useEffect(() => {
+    if (isDone && state && !recordedRef.current) {
+      recordedRef.current = true;
+      setSession((prev) => recordChunk(prev, state));
+    }
+  }, [isDone, state]);
+
+  const nextChunk = useCallback(() => {
+    if (idx < chunks.length - 1) load(chunks, idx + 1, chunkPages, totalPages);
+  }, [idx, chunks, chunkPages, totalPages, load]);
+
   const hasTarget = state !== null;
   useEffect(() => {
     if (!hasTarget) return;
@@ -86,20 +120,22 @@ export default function Home() {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "Enter" && isDone) {
+        e.preventDefault();
+        nextChunk();
+        return;
+      }
       if (e.key === " " || e.key === "Backspace") e.preventDefault();
       setState((s) => (s ? applyKey(s, e.key) : s));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [hasTarget]);
+  }, [hasTarget, isDone, nextChunk]);
 
-  const st = state ? stats(state, now) : null;
-  useEffect(() => {
-    if (st?.done && idx < chunks.length - 1) {
-      const t = setTimeout(() => load(chunks, idx + 1), 600);
-      return () => clearTimeout(t);
-    }
-  }, [st?.done, idx, chunks, load]);
+  const sess = sessionStats(session);
+  const currentPage = chunkPages[idx];
+  const progressPct = chunks.length ? Math.round(((idx + (isDone ? 1 : 0)) / chunks.length) * 100) : 0;
+  const chunkWorst = state ? topWorstKeys(state.keyErrors, 4) : [];
 
   return (
     <main style={{ maxWidth: 800, margin: "0 auto", padding: 32 }}>
@@ -116,10 +152,33 @@ export default function Home() {
       />
       {loading && <p>Extracting PDF text...</p>}
       {error && <p style={{ color: "#ff6b6b" }}>{error}</p>}
+      {sess.chunksDone > 0 && (
+        <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginTop: 16, padding: "10px 14px",
+          background: "#151821", borderRadius: 6, fontSize: 13, color: "#cbd5e1" }}>
+          <span>Session: {sess.chunksDone} chunks</span>
+          <span>{sess.wpm} WPM</span>
+          <span>{sess.accuracy}% acc</span>
+          {sess.worstKeys.length > 0 && (
+            <span>Worst keys: {sess.worstKeys.map((w) => `${fmtKey(w.key)}(${w.errors})`).join(" ")}</span>
+          )}
+        </div>
+      )}
       {state && st && (
         <>
-          <p>{name} - chunk {idx + 1}/{chunks.length} - {st.wpm} WPM - {st.accuracy}% acc{st.done && idx === chunks.length - 1 ? " - Done!" : ""}</p>
-          <div style={{ fontFamily: "ui-monospace, monospace", fontSize: 24, lineHeight: 1.7 }}>
+          <div style={{ marginTop: 16 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 14, color: "#cbd5e1", marginBottom: 6 }}>
+              <span>
+                {name}
+                {currentPage && totalPages ? ` - page ${currentPage}/${totalPages}` : ""}
+                {` - chunk ${idx + 1}/${chunks.length}`}
+              </span>
+              <span>{st.wpm} WPM - {st.accuracy}% acc</span>
+            </div>
+            <div style={{ height: 6, background: "#262933", borderRadius: 999, overflow: "hidden" }}>
+              <div style={{ width: `${progressPct}%`, height: "100%", background: "#6ee7a0", transition: "width 150ms" }} />
+            </div>
+          </div>
+          <div style={{ fontFamily: "ui-monospace, monospace", fontSize: 24, lineHeight: 1.7, marginTop: 20 }}>
             {[...state.target].map((ch, i) => {
               const s = charStatus(state, i);
               return (
@@ -128,6 +187,29 @@ export default function Home() {
               );
             })}
           </div>
+          {st.done && (
+            <div style={{ marginTop: 20, padding: "12px 16px", background: "#171c26", borderRadius: 8,
+              display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+              <div style={{ fontSize: 14 }}>
+                <strong>Chunk {idx + 1} complete</strong> · {st.wpm} WPM · {st.accuracy}% acc · {state.errors} err
+                {chunkWorst.length > 0 && (
+                  <span style={{ color: "#fca5a5" }}> · missed: {chunkWorst.map((w) => `${fmtKey(w.key)}(${w.errors})`).join(" ")}</span>
+                )}
+              </div>
+              {idx < chunks.length - 1 ? (
+                <button
+                  type="button"
+                  onClick={(e) => { e.currentTarget.blur(); nextChunk(); }}
+                  style={{ background: "#6ee7a0", color: "#0f1115", border: "none", borderRadius: 6,
+                    padding: "6px 12px", fontWeight: 600, cursor: "pointer" }}
+                >
+                  Next chunk (Enter)
+                </button>
+              ) : (
+                <span style={{ color: "#6ee7a0", fontWeight: 600 }}>Book finished!</span>
+              )}
+            </div>
+          )}
         </>
       )}
       {library.length > 0 && (

@@ -3,12 +3,21 @@ export type TypingState = {
   target: string;
   typed: string;
   errors: number; // total wrong keystrokes (never decreases)
+  keyErrors: Record<string, number>; // expected char -> error count
   startedAt: number | null;
   finishedAt: number | null;
 };
 
+export type SessionRecord = {
+  correctChars: number;
+  errors: number;
+  elapsedMs: number;
+  keyErrors: Record<string, number>;
+  chunksDone: number;
+};
+
 export const createState = (target: string): TypingState => ({
-  target, typed: "", errors: 0, startedAt: null, finishedAt: null,
+  target, typed: "", errors: 0, keyErrors: {}, startedAt: null, finishedAt: null,
 });
 
 export function applyKey(s: TypingState, key: string, now = Date.now()): TypingState {
@@ -18,9 +27,21 @@ export function applyKey(s: TypingState, key: string, now = Date.now()): TypingS
   const startedAt = s.startedAt ?? now;
   const expected = s.target[s.typed.length];
   const typed = s.typed + key;
-  const errors = s.errors + (key === expected ? 0 : 1);
+  const wrong = key !== expected;
+  const errors = s.errors + (wrong ? 1 : 0);
+  const keyErrors = wrong && expected
+    ? { ...s.keyErrors, [expected]: (s.keyErrors[expected] ?? 0) + 1 }
+    : s.keyErrors;
   const done = typed.length >= s.target.length;
-  return { ...s, typed, errors, startedAt, finishedAt: done ? now : null };
+  return { ...s, typed, errors, keyErrors, startedAt, finishedAt: done ? now : null };
+}
+
+export function topWorstKeys(keyErrors: Record<string, number>, limit = 5) {
+  return Object.entries(keyErrors)
+    .filter(([, count]) => count > 0)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, limit)
+    .map(([key, errors]) => ({ key, errors }));
 }
 
 export function stats(s: TypingState, now = Date.now()) {
@@ -32,6 +53,39 @@ export function stats(s: TypingState, now = Date.now()) {
     accuracy: s.typed.length + (s.errors - (s.typed.length - correct)) > 0
       ? Math.round((correct / (correct + s.errors)) * 100) : 100,
     done: s.finishedAt !== null,
+  };
+}
+
+export const createSession = (): SessionRecord => ({
+  correctChars: 0, errors: 0, elapsedMs: 0, keyErrors: {}, chunksDone: 0,
+});
+
+export function recordChunk(session: SessionRecord, s: TypingState): SessionRecord {
+  const correct = [...s.typed].filter((c, i) => c === s.target[i]).length;
+  const elapsed = s.startedAt !== null && s.finishedAt !== null
+    ? Math.max(s.finishedAt - s.startedAt, 100)
+    : 0;
+  const keyErrors = { ...session.keyErrors };
+  for (const [k, count] of Object.entries(s.keyErrors)) {
+    keyErrors[k] = (keyErrors[k] ?? 0) + count;
+  }
+  return {
+    correctChars: session.correctChars + correct,
+    errors: session.errors + s.errors,
+    elapsedMs: session.elapsedMs + elapsed,
+    keyErrors,
+    chunksDone: session.chunksDone + 1,
+  };
+}
+
+export function sessionStats(session: SessionRecord) {
+  const mins = session.elapsedMs > 0 ? Math.max(session.elapsedMs / 60000, 1 / 600) : 0;
+  const total = session.correctChars + session.errors;
+  return {
+    wpm: mins ? Math.round(session.correctChars / 5 / mins) : 0,
+    accuracy: total > 0 ? Math.round((session.correctChars / total) * 100) : 100,
+    worstKeys: topWorstKeys(session.keyErrors),
+    chunksDone: session.chunksDone,
   };
 }
 

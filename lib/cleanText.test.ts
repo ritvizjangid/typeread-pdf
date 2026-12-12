@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cleanText, chunkText } from "./cleanText.ts";
+import { cleanText, chunkText, cleanPagesAndChunk } from "./cleanText.ts";
 
 test("strips repeated headers and footers across >=50% of pages", () => {
   const pages = [
@@ -33,4 +33,15 @@ test("normalizes ligatures, de-hyphenates, and chunks sentences", () => {
   assert.equal(cleaned, 'A first example with "quotes".');
   const chunks = chunkText("Short one. Another short sentence here that exceeds forty chars.", 40, 220);
   assert.equal(chunks.length, 1);
+});
+
+test("cleanPagesAndChunk tracks 1-based page numbers for each chunk", () => {
+  const pages = [
+    "Shared Title\nFirst page has enough characters to form its own complete chunk.",
+    "Shared Title\nSecond page also has enough characters to form another chunk.",
+  ];
+  const res = cleanPagesAndChunk(pages, 40, 220);
+  assert.equal(res.totalPages, 2);
+  assert.equal(res.chunks.length, 2);
+  assert.deepEqual(res.chunkPages, [1, 2]);
 });

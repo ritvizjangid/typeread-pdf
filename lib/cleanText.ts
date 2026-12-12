@@ -30,11 +30,8 @@ function stripRepeatedLines(pages: string[]): string[] {
   );
 }
 
-export function cleanText(input: string | string[]): string {
-  const normalized = Array.isArray(input)
-    ? stripRepeatedLines(input.map(normalizeChars)).join("\n\n")
-    : normalizeChars(input);
-  let t = normalized.replace(/(\w)-[ \t]*\n[ \t]*(\w)/g, "$1$2"); // de-hyphenate across line breaks
+function cleanSingleText(raw: string): string {
+  let t = raw.replace(/(\w)-[ \t]*\n[ \t]*(\w)/g, "$1$2"); // de-hyphenate across line breaks
   t = t
     .split("\n")
     .filter((l) => !/^\s*(page\s*)?\d+\s*$/i.test(l)) // lone page numbers
@@ -42,6 +39,13 @@ export function cleanText(input: string | string[]): string {
   t = t.replace(/\n{2,}/g, "\u0000").replace(/\n/g, " ").replace(/\u0000/g, "\n"); // keep paragraphs
   t = t.replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n");
   return t.replace(/[^\x20-\x7E\n]/g, "").trim(); // drop anything untypeable
+}
+
+export function cleanText(input: string | string[]): string {
+  const normalized = Array.isArray(input)
+    ? stripRepeatedLines(input.map(normalizeChars)).join("\n\n")
+    : normalizeChars(input);
+  return cleanSingleText(normalized);
 }
 
 // Split into typeable chunks (~sentences), merging tiny ones, capping long ones.
@@ -62,4 +66,46 @@ export function chunkText(text: string, min = 40, max = 220): string[] {
   }
   if (buf) out.push(buf);
   return out;
+}
+
+export function cleanPagesAndChunk(
+  pages: string[],
+  min = 40,
+  max = 220,
+): { chunks: string[]; chunkPages: number[]; totalPages: number } {
+  const stripped = stripRepeatedLines(pages.map(normalizeChars));
+  const chunks: string[] = [];
+  const chunkPages: number[] = [];
+  let buf = "";
+  let bufPage = 1;
+
+  for (let p = 0; p < stripped.length; p++) {
+    const pageNum = p + 1;
+    const cleaned = cleanSingleText(stripped[p]);
+    if (!cleaned) continue;
+    const sentences = cleaned.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+    for (const s of sentences) {
+      if (!buf) bufPage = pageNum;
+      buf = buf ? `${buf} ${s}` : s;
+      if (buf.length >= min) {
+        while (buf.length > max) {
+          const cut = buf.lastIndexOf(" ", max);
+          chunks.push(buf.slice(0, cut > 0 ? cut : max));
+          chunkPages.push(bufPage);
+          buf = buf.slice(cut > 0 ? cut + 1 : max);
+          bufPage = pageNum;
+        }
+        if (buf.length >= min) {
+          chunks.push(buf);
+          chunkPages.push(bufPage);
+          buf = "";
+        }
+      }
+    }
+  }
+  if (buf) {
+    chunks.push(buf);
+    chunkPages.push(bufPage);
+  }
+  return { chunks, chunkPages, totalPages: pages.length };
 }

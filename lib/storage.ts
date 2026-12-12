@@ -4,6 +4,8 @@ export type StoredBook = {
   id: string;
   name: string;
   chunks: string[];
+  chunkPages?: number[];
+  totalPages?: number;
   idx: number;
   updatedAt: number;
 };
