@@ -1,15 +1,40 @@
 // Turns raw PDF text into something sane to type. ASCII-normalized on purpose.
 const LIGATURES: Record<string, string> = { "ﬁ": "fi", "ﬂ": "fl", "ﬀ": "ff", "ﬃ": "ffi", "ﬄ": "ffl" };
 
-export function cleanText(raw: string): string {
-  let t = raw.replace(/[ﬁﬂﬀﬃﬄ]/g, (c) => LIGATURES[c]);
-  t = t
+function normalizeChars(raw: string): string {
+  return raw
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ﬁﬂﬀﬃﬄ]/g, (c) => LIGATURES[c])
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2013\u2014]/g, "-")
     .replace(/\u2026/g, "...")
     .replace(/\u00A0/g, " ");
-  t = t.replace(/(\w)-\n(\w)/g, "$1$2"); // de-hyphenate across line breaks
+}
+
+function stripRepeatedLines(pages: string[]): string[] {
+  if (pages.length < 2) return pages;
+  const threshold = Math.max(2, Math.ceil(pages.length * 0.5));
+  const counts = new Map<string, number>();
+  const pageLines = pages.map((p) =>
+    p.split("\n").map((l) => l.trim().replace(/[ \t]+/g, " "))
+  );
+  for (const lines of pageLines) {
+    for (const line of new Set(lines)) {
+      if (!line) continue;
+      counts.set(line, (counts.get(line) ?? 0) + 1);
+    }
+  }
+  return pageLines.map((lines) =>
+    lines.filter((line) => !line || (counts.get(line) ?? 0) < threshold).join("\n")
+  );
+}
+
+export function cleanText(input: string | string[]): string {
+  const normalized = Array.isArray(input)
+    ? stripRepeatedLines(input.map(normalizeChars)).join("\n\n")
+    : normalizeChars(input);
+  let t = normalized.replace(/(\w)-[ \t]*\n[ \t]*(\w)/g, "$1$2"); // de-hyphenate across line breaks
   t = t
     .split("\n")
     .filter((l) => !/^\s*(page\s*)?\d+\s*$/i.test(l)) // lone page numbers

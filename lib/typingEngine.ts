@@ -12,7 +12,7 @@ export const createState = (target: string): TypingState => ({
 });
 
 export function applyKey(s: TypingState, key: string, now = Date.now()): TypingState {
-  if (s.finishedAt) return s;
+  if (s.finishedAt !== null || s.target.length === 0) return s;
   if (key === "Backspace") return { ...s, typed: s.typed.slice(0, -1) };
   if (key.length !== 1) return s; // ignore Shift, Enter, arrows...
   const startedAt = s.startedAt ?? now;
@@ -25,13 +25,13 @@ export function applyKey(s: TypingState, key: string, now = Date.now()): TypingS
 
 export function stats(s: TypingState, now = Date.now()) {
   const end = s.finishedAt ?? now;
-  const mins = s.startedAt ? Math.max((end - s.startedAt) / 60000, 1 / 600) : 0;
+  const mins = s.startedAt !== null ? Math.max((end - s.startedAt) / 60000, 1 / 600) : 0;
   const correct = [...s.typed].filter((c, i) => c === s.target[i]).length;
   return {
     wpm: mins ? Math.round(correct / 5 / mins) : 0,
     accuracy: s.typed.length + (s.errors - (s.typed.length - correct)) > 0
       ? Math.round((correct / (correct + s.errors)) * 100) : 100,
-    done: !!s.finishedAt,
+    done: s.finishedAt !== null,
   };
 }
 
