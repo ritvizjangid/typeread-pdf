@@ -8,13 +8,16 @@ import {
   createSession,
   createState,
   recordChunk,
+  scoreChunk,
   sessionStats,
   stats,
   topWorstKeys,
+  weakestSentences,
   type SessionRecord,
   type TypingState,
+  type WeakSentence,
 } from "@/lib/typingEngine";
-import { deleteBook, listBooks, saveBook, updateBookPosition, type StoredBook } from "@/lib/storage";
+import { deleteBook, listBooks, recordBookProgress, saveBook, updateBookPosition, type StoredBook } from "@/lib/storage";
 
 const COLORS = { correct: "#6ee7a0", wrong: "#ff6b6b", current: "#fff", pending: "#6b7280" } as const;
 const fmtKey = (k: string) => (k === " " ? "Space" : k);
@@ -26,6 +29,9 @@ export default function Home() {
   const [chunkPages, setChunkPages] = useState<number[]>([]);
   const [totalPages, setTotalPages] = useState(0);
   const [idx, setIdx] = useState(0);
+  const [pageScores, setPageScores] = useState<Record<number, number>>({});
+  const [weakChunks, setWeakChunks] = useState<Record<number, WeakSentence>>({});
+  const [drillMode, setDrillMode] = useState(false);
   const [library, setLibrary] = useState<StoredBook[]>([]);
   const [state, setState] = useState<TypingState | null>(null);
   const [session, setSession] = useState<SessionRecord>(createSession);
@@ -51,6 +57,9 @@ export default function Home() {
     const safeIdx = Math.min(book.idx, Math.max(book.chunks.length - 1, 0));
     setBookId(book.id);
     setName(book.name);
+    setPageScores(book.pageScores ?? {});
+    setWeakChunks(book.weakChunks ?? {});
+    setDrillMode(false);
     setError("");
     load(book.chunks, safeIdx, book.chunkPages ?? [], book.totalPages ?? 0);
   }, [load]);
@@ -93,21 +102,46 @@ export default function Home() {
   }
 
   useEffect(() => {
-    if (!bookId) return;
+    if (!bookId || drillMode) return;
     updateBookPosition(bookId, idx)
       .then(() => setLibrary((prev) => prev.map((b) => (b.id === bookId ? { ...b, idx, updatedAt: Date.now() } : b))))
       .catch(() => {});
-  }, [bookId, idx]);
+  }, [bookId, idx, drillMode]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, []);
 
   const st = state ? stats(state, now) : null;
   const isDone = st?.done ?? false;
   useEffect(() => {
-    if (isDone && state && !recordedRef.current) {
+    if (isDone && state && st && !recordedRef.current) {
       recordedRef.current = true;
       setSession((prev) => recordChunk(prev, state));
+      if (bookId && !drillMode) {
+        const page = chunkPages[idx] ?? 1;
+        const pts = scoreChunk(state);
+        const weak: WeakSentence | undefined = state.errors > 0
+          ? { text: state.target, errors: state.errors, accuracy: st.accuracy }
+          : undefined;
+        recordBookProgress(bookId, page, idx, pts, weak).then((updated) => {
+          if (!updated) return;
+          setPageScores(updated.pageScores ?? {});
+          setWeakChunks(updated.weakChunks ?? {});
+          setLibrary((prev) => prev.map((b) => (b.id === bookId ? updated : b)));
+        }).catch(() => {});
+      }
     }
-  }, [isDone, state]);
+  }, [isDone, state, st, bookId, drillMode, chunkPages, idx]);
+
+  const startDrill = useCallback(() => {
+    const weakList = weakestSentences(Object.values(weakChunks));
+    if (!weakList.length) return;
+    setDrillMode(true);
+    load(weakList, 0, [], 0);
+  }, [weakChunks, load]);
+
+  const exitDrill = useCallback(() => {
+    const active = library.find((b) => b.id === bookId);
+    if (active) openBook(active);
+  }, [library, bookId, openBook]);
 
   const nextChunk = useCallback(() => {
     if (idx < chunks.length - 1) load(chunks, idx + 1, chunkPages, totalPages);
@@ -134,22 +168,50 @@ export default function Home() {
 
   const sess = sessionStats(session);
   const currentPage = chunkPages[idx];
+  const currentPageScore = currentPage ? (pageScores[currentPage] ?? 0) : 0;
+  const weakList = weakestSentences(Object.values(weakChunks));
   const progressPct = chunks.length ? Math.round(((idx + (isDone ? 1 : 0)) / chunks.length) * 100) : 0;
   const chunkWorst = state ? topWorstKeys(state.keyErrors, 4) : [];
 
   return (
     <main style={{ maxWidth: 800, margin: "0 auto", padding: 32 }}>
-      <h1>typeread-pdf</h1>
-      <input
-        type="file"
-        accept="application/pdf"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          e.currentTarget.blur();
-          e.currentTarget.value = "";
-          if (file) onFile(file);
-        }}
-      />
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+        <h1 style={{ margin: 0 }}>typeread-pdf</h1>
+        <div style={{ display: "flex", gap: 8 }}>
+          {!drillMode && weakList.length > 0 && (
+            <button
+              type="button"
+              onClick={(e) => { e.currentTarget.blur(); startDrill(); }}
+              style={{ background: "#1f2937", color: "#fbbf24", border: "1px solid #fbbf2466",
+                borderRadius: 6, padding: "6px 10px", cursor: "pointer", fontSize: 13 }}
+            >
+              Retype weakest sentences ({weakList.length})
+            </button>
+          )}
+          {drillMode && (
+            <button
+              type="button"
+              onClick={(e) => { e.currentTarget.blur(); exitDrill(); }}
+              style={{ background: "#1f2937", color: "#93c5fd", border: "1px solid #93c5fd66",
+                borderRadius: 6, padding: "6px 10px", cursor: "pointer", fontSize: 13 }}
+            >
+              Back to book
+            </button>
+          )}
+        </div>
+      </div>
+      <div style={{ marginTop: 12 }}>
+        <input
+          type="file"
+          accept="application/pdf"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.currentTarget.blur();
+            e.currentTarget.value = "";
+            if (file) onFile(file);
+          }}
+        />
+      </div>
       {loading && <p>Extracting PDF text...</p>}
       {error && <p style={{ color: "#ff6b6b" }}>{error}</p>}
       {sess.chunksDone > 0 && (
@@ -158,6 +220,8 @@ export default function Home() {
           <span>Session: {sess.chunksDone} chunks</span>
           <span>{sess.wpm} WPM</span>
           <span>{sess.accuracy}% acc</span>
+          <span>Score: {sess.score}</span>
+          <span>Best streak: {sess.bestStreak}</span>
           {sess.worstKeys.length > 0 && (
             <span>Worst keys: {sess.worstKeys.map((w) => `${fmtKey(w.key)}(${w.errors})`).join(" ")}</span>
           )}
@@ -166,16 +230,16 @@ export default function Home() {
       {state && st && (
         <>
           <div style={{ marginTop: 16 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 14, color: "#cbd5e1", marginBottom: 6 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, fontSize: 14, color: "#cbd5e1", marginBottom: 6 }}>
               <span>
-                {name}
-                {currentPage && totalPages ? ` - page ${currentPage}/${totalPages}` : ""}
+                {drillMode ? "Weakest sentences drill" : name}
+                {!drillMode && currentPage && totalPages ? ` - page ${currentPage}/${totalPages} (score ${currentPageScore})` : ""}
                 {` - chunk ${idx + 1}/${chunks.length}`}
               </span>
-              <span>{st.wpm} WPM - {st.accuracy}% acc</span>
+              <span>Streak {state.streak} · {st.wpm} WPM · {st.accuracy}% acc</span>
             </div>
             <div style={{ height: 6, background: "#262933", borderRadius: 999, overflow: "hidden" }}>
-              <div style={{ width: `${progressPct}%`, height: "100%", background: "#6ee7a0", transition: "width 150ms" }} />
+              <div style={{ width: `${progressPct}%`, height: "100%", background: drillMode ? "#fbbf24" : "#6ee7a0", transition: "width 150ms" }} />
             </div>
           </div>
           <div style={{ fontFamily: "ui-monospace, monospace", fontSize: 24, lineHeight: 1.7, marginTop: 20 }}>
@@ -206,7 +270,7 @@ export default function Home() {
                   Next chunk (Enter)
                 </button>
               ) : (
-                <span style={{ color: "#6ee7a0", fontWeight: 600 }}>Book finished!</span>
+                <span style={{ color: "#6ee7a0", fontWeight: 600 }}>{drillMode ? "Drill finished!" : "Book finished!"}</span>
               )}
             </div>
           )}

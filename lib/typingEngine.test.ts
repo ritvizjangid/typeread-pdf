@@ -9,6 +9,8 @@ import {
   recordChunk,
   sessionStats,
   topWorstKeys,
+  scoreChunk,
+  weakestSentences,
 } from "./typingEngine.ts";
 
 test("types a word, counts errors, finishes", () => {
@@ -60,4 +62,34 @@ test("tracks worst keys and aggregates session stats", () => {
     { key: "b", errors: 1 },
   ]);
   assert.ok(st.wpm > 0);
+  assert.ok(st.score > 0);
+  assert.equal(st.bestStreak, 2);
+});
+
+test("tracks streaks, chunk scores, and orders weakest sentences", () => {
+  let clean = createState("abc");
+  clean = applyKey(clean, "a", 0);
+  clean = applyKey(clean, "b", 100);
+  clean = applyKey(clean, "c", 200);
+  assert.equal(clean.streak, 3);
+  assert.equal(clean.bestStreak, 3);
+
+  let messy = createState("abc");
+  messy = applyKey(messy, "a", 0);
+  messy = applyKey(messy, "x", 100);
+  messy = applyKey(messy, "Backspace", 200);
+  messy = applyKey(messy, "b", 300);
+  messy = applyKey(messy, "c", 400);
+  assert.equal(messy.streak, 2);
+  assert.equal(messy.bestStreak, 2);
+  assert.ok(scoreChunk(clean) > scoreChunk(messy));
+
+  assert.deepEqual(
+    weakestSentences([
+      { text: "Clean one.", errors: 0, accuracy: 100 },
+      { text: "One err.", errors: 1, accuracy: 88 },
+      { text: "Three errs.", errors: 3, accuracy: 70 },
+    ]),
+    ["Three errs.", "One err."],
+  );
 });
