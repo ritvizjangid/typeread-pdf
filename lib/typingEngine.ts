@@ -1,4 +1,6 @@
 // Pure logic: no React, no DOM. State in, state out.
+export type TypingMode = "lenient" | "strict";
+
 export type TypingState = {
   target: string;
   typed: string;
@@ -30,13 +32,17 @@ export const createState = (target: string): TypingState => ({
   target, typed: "", errors: 0, keyErrors: {}, streak: 0, bestStreak: 0, startedAt: null, finishedAt: null,
 });
 
-export function applyKey(s: TypingState, key: string, now = Date.now()): TypingState {
+export function applyKey(
+  s: TypingState,
+  key: string,
+  now = Date.now(),
+  mode: TypingMode = "lenient",
+): TypingState {
   if (s.finishedAt !== null || s.target.length === 0) return s;
   if (key === "Backspace") return { ...s, typed: s.typed.slice(0, -1) };
   if (key.length !== 1) return s; // ignore Shift, Enter, arrows...
   const startedAt = s.startedAt ?? now;
   const expected = s.target[s.typed.length];
-  const typed = s.typed + key;
   const wrong = key !== expected;
   const errors = s.errors + (wrong ? 1 : 0);
   const streak = wrong ? 0 : s.streak + 1;
@@ -44,6 +50,10 @@ export function applyKey(s: TypingState, key: string, now = Date.now()): TypingS
   const keyErrors = wrong && expected
     ? { ...s.keyErrors, [expected]: (s.keyErrors[expected] ?? 0) + 1 }
     : s.keyErrors;
+  if (mode === "strict" && wrong) {
+    return { ...s, errors, keyErrors, streak, bestStreak, startedAt };
+  }
+  const typed = s.typed + key;
   const done = typed.length >= s.target.length;
   return { ...s, typed, errors, keyErrors, streak, bestStreak, startedAt, finishedAt: done ? now : null };
 }

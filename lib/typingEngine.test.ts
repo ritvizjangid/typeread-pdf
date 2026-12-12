@@ -93,3 +93,18 @@ test("tracks streaks, chunk scores, and orders weakest sentences", () => {
     ["Three errs.", "One err."],
   );
 });
+
+test("strict mode blocks cursor advance on wrong key", () => {
+  let s = createState("ab");
+  s = applyKey(s, "x", 10, "strict");
+  assert.equal(s.typed, "");
+  assert.equal(s.errors, 1);
+  assert.equal(s.streak, 0);
+  assert.equal(s.finishedAt, null);
+
+  s = applyKey(s, "a", 20, "strict");
+  s = applyKey(s, "b", 30, "strict");
+  assert.equal(s.typed, "ab");
+  assert.equal(s.streak, 2);
+  assert.equal(stats(s).done, true);
+});

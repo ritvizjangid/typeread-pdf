@@ -14,6 +14,7 @@ import {
   topWorstKeys,
   weakestSentences,
   type SessionRecord,
+  type TypingMode,
   type TypingState,
   type WeakSentence,
 } from "@/lib/typingEngine";
@@ -21,6 +22,20 @@ import { deleteBook, listBooks, recordBookProgress, saveBook, updateBookPosition
 
 const COLORS = { correct: "#6ee7a0", wrong: "#ff6b6b", current: "#fff", pending: "#6b7280" } as const;
 const fmtKey = (k: string) => (k === " " ? "Space" : k);
+
+type Settings = {
+  fontSize: number;
+  mode: TypingMode;
+  showNextChunk: boolean;
+  blurAhead: boolean;
+};
+
+const DEFAULT_SETTINGS: Settings = {
+  fontSize: 24,
+  mode: "lenient",
+  showNextChunk: true,
+  blurAhead: false,
+};
 
 export default function Home() {
   const [bookId, setBookId] = useState("");
@@ -38,7 +53,24 @@ export default function Home() {
   const [now, setNow] = useState(Date.now());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const recordedRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("typeread:settings");
+      if (raw) setSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(raw) });
+    } catch {}
+  }, []);
+
+  const updateSettings = useCallback((patch: Partial<Settings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      try { localStorage.setItem("typeread:settings", JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }, []);
 
   const load = useCallback((c: string[], i: number, cp: number[] = [], tp = 0) => {
     recordedRef.current = false;
@@ -160,11 +192,11 @@ export default function Home() {
         return;
       }
       if (e.key === " " || e.key === "Backspace") e.preventDefault();
-      setState((s) => (s ? applyKey(s, e.key) : s));
+      setState((s) => (s ? applyKey(s, e.key, Date.now(), settings.mode) : s));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [hasTarget, isDone, nextChunk]);
+  }, [hasTarget, isDone, nextChunk, settings.mode]);
 
   const sess = sessionStats(session);
   const currentPage = chunkPages[idx];
@@ -172,6 +204,12 @@ export default function Home() {
   const weakList = weakestSentences(Object.values(weakChunks));
   const progressPct = chunks.length ? Math.round(((idx + (isDone ? 1 : 0)) / chunks.length) * 100) : 0;
   const chunkWorst = state ? topWorstKeys(state.keyErrors, 4) : [];
+  const nextChunkText = idx < chunks.length - 1 ? chunks[idx + 1] : "";
+  const blurBoundary = (() => {
+    if (!state || !settings.blurAhead) return Infinity;
+    const sp = state.target.indexOf(" ", state.typed.length);
+    return sp === -1 ? state.target.length : sp + 1;
+  })();
 
   return (
     <main style={{ maxWidth: 800, margin: "0 auto", padding: 32 }}>
@@ -198,8 +236,59 @@ export default function Home() {
               Back to book
             </button>
           )}
+          <button
+            type="button"
+            onClick={(e) => { e.currentTarget.blur(); setSettingsOpen((o) => !o); }}
+            style={{ background: "#151821", color: "#cbd5e1", border: "1px solid #374151",
+              borderRadius: 6, padding: "6px 10px", cursor: "pointer", fontSize: 13 }}
+          >
+            Settings
+          </button>
         </div>
       </div>
+      {settingsOpen && (
+        <div style={{ marginTop: 12, padding: 14, background: "#151821", borderRadius: 8,
+          display: "flex", flexWrap: "wrap", gap: 16, alignItems: "center", fontSize: 13 }}>
+          <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            Font size ({settings.fontSize}px)
+            <input
+              type="range"
+              min={16}
+              max={36}
+              step={2}
+              value={settings.fontSize}
+              onChange={(e) => { updateSettings({ fontSize: Number(e.target.value) }); e.currentTarget.blur(); }}
+            />
+          </label>
+          <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            Mode
+            <select
+              value={settings.mode}
+              onChange={(e) => { updateSettings({ mode: e.target.value as TypingMode }); e.currentTarget.blur(); }}
+              style={{ background: "#0f1115", color: "#e6e6e6", border: "1px solid #374151", borderRadius: 4, padding: "2px 6px" }}
+            >
+              <option value="lenient">Lenient</option>
+              <option value="strict">Strict</option>
+            </select>
+          </label>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={settings.showNextChunk}
+              onChange={(e) => { updateSettings({ showNextChunk: e.target.checked }); e.currentTarget.blur(); }}
+            />
+            Show next chunk dimmed
+          </label>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={settings.blurAhead}
+              onChange={(e) => { updateSettings({ blurAhead: e.target.checked }); e.currentTarget.blur(); }}
+            />
+            Blur ahead
+          </label>
+        </div>
+      )}
       <div style={{ marginTop: 12 }}>
         <input
           type="file"
@@ -242,15 +331,34 @@ export default function Home() {
               <div style={{ width: `${progressPct}%`, height: "100%", background: drillMode ? "#fbbf24" : "#6ee7a0", transition: "width 150ms" }} />
             </div>
           </div>
-          <div style={{ fontFamily: "ui-monospace, monospace", fontSize: 24, lineHeight: 1.7, marginTop: 20 }}>
+          <div style={{ fontFamily: "ui-monospace, monospace", fontSize: settings.fontSize, lineHeight: 1.7, marginTop: 20 }}>
             {[...state.target].map((ch, i) => {
               const s = charStatus(state, i);
+              const blurred = settings.blurAhead && i >= blurBoundary;
               return (
-                <span key={i} style={{ color: COLORS[s], borderBottom: s === "current" ? "2px solid #fff" : "none",
-                  background: s === "wrong" ? "#ff6b6b33" : "none" }}>{ch}</span>
+                <span key={i} style={{
+                  color: COLORS[s],
+                  borderBottom: s === "current" ? "2px solid #fff" : "none",
+                  background: s === "wrong" ? "#ff6b6b33" : "none",
+                  filter: blurred ? "blur(4px)" : "none",
+                  transition: "filter 120ms",
+                }}>{ch}</span>
               );
             })}
           </div>
+          {settings.showNextChunk && nextChunkText && (
+            <p style={{
+              fontFamily: "ui-monospace, monospace",
+              fontSize: Math.max(14, settings.fontSize - 6),
+              lineHeight: 1.6,
+              color: "#6b7280",
+              opacity: 0.55,
+              marginTop: 14,
+              filter: settings.blurAhead ? "blur(4px)" : "none",
+            }}>
+              {nextChunkText}
+            </p>
+          )}
           {st.done && (
             <div style={{ marginTop: 20, padding: "12px 16px", background: "#171c26", borderRadius: 8,
               display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
